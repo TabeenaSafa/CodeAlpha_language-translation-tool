@@ -4,7 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Language Translator</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<!-- ?v=3 cache-buster: browsers cache static files for hours, so
+     after an update the old script.js (browser-only speech) could
+     keep running. Changing the version number forces a fresh copy. -->
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=3">
 </head>
 <body>
 <div class="container">
@@ -69,6 +72,6 @@
   </main>
   <footer><p>Language Translator | Python + Flask + DeepL, Google &amp; MyMemory</p></footer>
 </div>
-<script src="{{ url_for('static', filename='script.js') }}"></script>
+<script src="{{ url_for('static', filename='script.js') }}?v=3"></script>
 </body>
 </html>
