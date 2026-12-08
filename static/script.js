@@ -100,13 +100,21 @@ if ("speechSynthesis" in window) {
   window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
 }
 
-function speak(text, code) {
+// Server audio first, browser voice only as a fallback.
+// The browser alone only speaks languages installed on that
+// device, which is why most languages were silent before.
+// /speak returns real MP3 audio from Edge TTS (75 languages)
+// or gTTS (65 languages); if the server has no voice for a
+// language, this falls back to the browser voice.
+let currentAudio = null;
+function stopAudio() {
+  if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+}
+
+function speakInBrowser(text, code) {
   if (!("speechSynthesis" in window)) {
     status.textContent = "Text-to-speech is not supported in this browser. Try Chrome or Edge.";
-    return;
-  }
-  if (!text || text === PLACEHOLDER || text === "Translating..." || text === "Translation unavailable.") {
-    status.textContent = "Nothing to speak yet. Translate something first.";
     return;
   }
   window.speechSynthesis.cancel();
@@ -121,7 +129,39 @@ function speak(text, code) {
   utterance.onend = () => { status.textContent = "Finished speaking."; };
   utterance.onerror = () => { status.textContent = "Could not speak in this language on this device."; };
   window.speechSynthesis.speak(utterance);
-  status.textContent = "Speaking...";
+  status.textContent = "Speaking (browser voice)...";
+}
+
+async function speak(text, code) {
+  if (!text || text === PLACEHOLDER || text === "Translating..." || text === "Translation unavailable.") {
+    status.textContent = "Nothing to speak yet. Translate something first.";
+    return;
+  }
+  if (!code || code === "auto") code = "en";
+  stopAudio();
+  status.textContent = "Loading audio...";
+  try {
+    const response = await fetch("/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, lang: code })
+    });
+    const contentType = response.headers.get("Content-Type") || "";
+    if (!response.ok || !contentType.includes("audio")) throw new Error("Server speech unavailable.");
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    currentAudio = audio;
+    audio.onended = () => { URL.revokeObjectURL(url); currentAudio = null; status.textContent = "Finished speaking."; };
+    audio.onerror = () => { URL.revokeObjectURL(url); currentAudio = null; speakInBrowser(text, code); };
+    await audio.play();
+    const provider = response.headers.get("X-TTS-Provider") || "server";
+    status.textContent = "Speaking (" + provider + ")...";
+  } catch (error) {
+    // Server has no voice for this language (or is unreachable):
+    // fall back to the browser voice instead of staying silent.
+    speakInBrowser(text, code);
+  }
 }
 
 inputText.addEventListener("input", () => {
@@ -141,7 +181,7 @@ translateBtn.addEventListener("click", async () => {
   target.value = targetResolved.name;
   lastSourceCode = sourceResolved.code;
   lastTargetCode = targetResolved.code;
-  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  stopAudio();
   translateBtn.disabled = true;
   translateBtn.textContent = "Translating...";
   status.textContent = "Please wait...";
@@ -185,7 +225,7 @@ copyBtn.addEventListener("click", async () => {
 });
 
 clearBtn.addEventListener("click", () => {
-  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  stopAudio();
   inputText.value = "";
   outputText.textContent = PLACEHOLDER;
   charCount.textContent = "0 characters";

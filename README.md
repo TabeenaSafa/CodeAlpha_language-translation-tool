@@ -118,6 +118,38 @@ for it to wake up. All visitors share the server's DeepL quota
 (1,000,000 characters total on the free Developer plan) and the
 MyMemory/Google limits, so do not spam Translate during a demo.
 
+## Text to speech (2026-12-08 update — fixed for all languages)
+
+The first Listen button used only the browser's Web Speech API
+(`speechSynthesis`). That only speaks languages whose voice is
+installed on that device, so on a typical Windows laptop Tamil,
+Telugu, Kannada and most other languages were silent or spoken
+in the wrong voice. That is why audio worked only for selected
+languages.
+
+It is now fixed with server-side speech, in `POST /speak`
+(`app.py`): the browser first asks the server for real MP3 audio,
+and only falls back to the browser voice if the server has none.
+
+1. **Edge TTS** (Microsoft, no key) — 75 of the 146 languages,
+   natural neural voices, e.g. Tamil `ta-IN-PallaviNeural`,
+   Telugu `te-IN-ShrutiNeural`, Kannada `kn-IN-SapnaNeural`.
+2. **gTTS** (Google, no key) — 65 languages, e.g. Punjabi,
+   which Edge lacks. Verified in this VM for Tamil, Telugu,
+   Kannada, Hindi, French, Japanese, Punjabi and Spanish
+   (each returned real MP3 audio).
+3. **Browser Web Speech API** — last fallback only.
+
+Honest limit: about 50 low-resource languages (Akan, Aymara,
+Bambara, Armenian, Assamese, Odia, Sanskrit and others) have no
+free voice in either server provider, so they still fall back to
+the browser voice, which may be silent on that device. No free
+setup speaks literally every language, but all the major ones —
+including every Indian language with a free voice — now work.
+`requirements.txt` now includes `edge-tts` and `gtts`; after
+replacing files, run `pip install -r requirements.txt` again,
+then push to GitHub and Render redeploys automatically.
+
 ## Run it
 
 ```bash

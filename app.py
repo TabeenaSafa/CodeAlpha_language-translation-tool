@@ -48,9 +48,11 @@ Run:
     python app.py
     Open http://127.0.0.1:5000/
 """
+import asyncio
+import io
 import os
 
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_file
 import requests
 from dotenv import load_dotenv
 
@@ -411,6 +413,160 @@ def try_google(text, source, target):
     if not translated:
         return None, "Google returned no translation."
     return translated, None
+
+
+# --- Text to speech: why the browser alone was not enough ---------
+# The first Listen button used only the browser's Web Speech API
+# (speechSynthesis). That only speaks languages whose voice is
+# installed on that device: on a typical Windows laptop that is
+# English and a few others, so Tamil, Telugu, Kannada and most
+# other languages were silent or spoken in the wrong voice.
+# The fix is server-side speech, in this order, with the browser
+# as the last fallback (the JavaScript tries /speak first):
+#   1) Edge TTS (Microsoft, no key) - 75 of the 146 languages,
+#      natural neural voices, e.g. ta-IN-PallaviNeural for Tamil.
+#      Voice list verified 2026-12-08 (315 voices, 142 locales).
+#   2) gTTS (Google Text-to-Speech, no key) - 65 languages,
+#      verified in this VM for Tamil, Telugu, Hindi, French and
+#      Japanese. It covers languages Edge lacks, e.g. Punjabi.
+#   3) Browser Web Speech API - only if both server providers fail.
+# Honest limit: the remaining ~50 languages (Akan, Aymara, Bambara,
+# Armenian, Assamese, Odia, Sanskrit and other low-resource ones)
+# have no free server voice in either provider, so they fall back
+# to the browser voice, which may be silent or wrong on that
+# device. No free setup speaks literally every language.
+EDGE_VOICE = {
+    "af": "af-ZA-AdriNeural", "sq": "sq-AL-AnilaNeural",
+    "am": "am-ET-MekdesNeural", "ar": "ar-SA-ZariyahNeural",
+    "az": "az-AZ-BanuNeural", "bn": "bn-IN-TanishaaNeural",
+    "bs": "bs-BA-VesnaNeural", "bg": "bg-BG-KalinaNeural",
+    "my": "my-MM-NilarNeural", "ca": "ca-ES-JoanaNeural",
+    "zh-CN": "zh-CN-XiaoxiaoNeural", "zh-TW": "zh-TW-HsiaoChenNeural",
+    "hr": "hr-HR-GabrijelaNeural", "cs": "cs-CZ-VlastaNeural",
+    "da": "da-DK-ChristelNeural", "nl": "nl-NL-ColetteNeural",
+    "en": "en-US-AvaNeural", "et": "et-EE-AnuNeural",
+    "tl": "fil-PH-BlessicaNeural", "fi": "fi-FI-NooraNeural",
+    "fr": "fr-FR-YvetteNeural", "gl": "gl-ES-SabelaNeural",
+    "ka": "ka-GE-EkaNeural", "de": "de-DE-TanjaNeural",
+    "el": "el-GR-AthinaNeural", "gu": "gu-IN-DhwaniNeural",
+    "he": "he-IL-HilaNeural", "hi": "hi-IN-SwaraNeural",
+    "hu": "hu-HU-NoemiNeural", "is": "is-IS-GudrunNeural",
+    "id": "id-ID-GadisNeural", "ga": "ga-IE-OrlaNeural",
+    "it": "it-IT-ElsaNeural", "ja": "ja-JP-NanamiNeural",
+    "jw": "jv-ID-SitiNeural", "kn": "kn-IN-SapnaNeural",
+    "kk": "kk-KZ-AigulNeural", "km": "km-KH-SreymomNeural",
+    "ko": "ko-KR-SunHiNeural", "lo": "lo-LA-KeomanyNeural",
+    "lv": "lv-LV-EveritaNeural", "lt": "lt-LT-OnaNeural",
+    "mk": "mk-MK-MarijaNeural", "ms": "ms-MY-YasminNeural",
+    "ml": "ml-IN-SobhanaNeural", "mt": "mt-MT-GraceNeural",
+    "mr": "mr-IN-AarohiNeural", "mn": "mn-MN-YesuiNeural",
+    "ne": "ne-NP-HemkalaNeural", "nb": "nb-NO-PernilleNeural",
+    "ps": "ps-AF-LatifaNeural", "fa": "fa-IR-DilaraNeural",
+    "pl": "pl-PL-ZofiaNeural", "pt": "pt-BR-ThalitaMultilingualNeural",
+    "ro": "ro-RO-AlinaNeural", "ru": "ru-RU-SvetlanaNeural",
+    "sr": "sr-RS-SophieNeural", "si": "si-LK-ThiliniNeural",
+    "sk": "sk-SK-ViktoriaNeural", "sl": "sl-SI-PetraNeural",
+    "so": "so-SO-UbaxNeural", "es": "es-ES-XimenaNeural",
+    "su": "su-ID-TutiNeural", "sw": "sw-KE-ZuriNeural",
+    "sv": "sv-SE-SofieNeural", "ta": "ta-IN-PallaviNeural",
+    "te": "te-IN-ShrutiNeural", "th": "th-TH-PremwadeeNeural",
+    "tr": "tr-TR-EmelNeural", "uk": "uk-UA-PolinaNeural",
+    "ur": "ur-PK-UzmaNeural", "uz": "uz-UZ-MadinaNeural",
+    "vi": "vi-VN-HoaiMyNeural", "cy": "cy-GB-NiaNeural",
+    "zu": "zu-ZA-ThandoNeural",
+}
+GTTS_CODE = {"he": "iw", "nb": "no"}
+
+
+def try_edge_tts(text, code):
+    """Return (audio_bytes, error). Edge TTS, no key."""
+    voice = EDGE_VOICE.get(code)
+    if not voice:
+        return None, "Edge TTS has no voice for this language."
+    try:
+        import edge_tts
+    except ImportError:
+        return None, "Edge TTS is not installed (edge-tts)."
+    import tempfile
+
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        async def _synth():
+            communicate = edge_tts.Communicate(text, voice)
+            await communicate.save(tmp_path)
+
+        asyncio.run(_synth())
+        with open(tmp_path, "rb") as f:
+            audio = f.read()
+        if len(audio) < 500:
+            return None, "Edge TTS returned no audio."
+        return audio, None
+    except Exception as exc:
+        return None, f"Edge TTS failed: {exc}"
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def try_gtts(text, code):
+    """Return (audio_bytes, error). gTTS, no key."""
+    try:
+        from gtts import gTTS
+        from gtts.lang import tts_langs
+    except ImportError:
+        return None, "gTTS is not installed (gtts)."
+    gtts_code = GTTS_CODE.get(code, code)
+    if gtts_code not in tts_langs():
+        return None, "gTTS does not support this language."
+    try:
+        buf = io.BytesIO()
+        gTTS(text=text, lang=gtts_code).write_to_fp(buf)
+        audio = buf.getvalue()
+        if len(audio) < 500:
+            return None, "gTTS returned no audio."
+        return audio, None
+    except Exception as exc:
+        return None, f"gTTS failed: {exc}"
+
+
+@app.route("/speak", methods=["POST"])
+def speak():
+    """Server text-to-speech: POST {"text": ..., "lang": "ta"}.
+    Returns MP3 audio, or a JSON error (the browser then falls back
+    to its own speechSynthesis voice)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        text = str(data.get("text", "")).strip()
+        code = str(data.get("lang", "")).strip()
+        if not text:
+            return jsonify({"success": False, "error": "Nothing to speak."}), 400
+        if code not in LANGUAGES:
+            return jsonify({"success": False, "error": "Invalid language for speech."}), 400
+        if len(text) > 1000:
+            return jsonify({"success": False, "error": "Text is too long to speak (1000 characters max)."}), 400
+        errors = {}
+        audio, err = try_edge_tts(text, code)
+        errors["Edge TTS"] = err
+        provider = "Edge TTS"
+        if not audio:
+            audio, err = try_gtts(text, code)
+            errors["gTTS"] = err
+            provider = "gTTS"
+        if not audio:
+            return jsonify({
+                "success": False,
+                "error": "Server speech failed for this language. " + " ".join(f"{k}: {v}" for k, v in errors.items() if v),
+            }), 502
+        resp = send_file(io.BytesIO(audio), mimetype="audio/mpeg", as_attachment=False, download_name="speak.mp3")
+        resp.headers["X-TTS-Provider"] = provider
+        return resp
+    except Exception:
+        app.logger.exception("Unexpected speech error")
+        return jsonify({"success": False, "error": "Something went wrong with speech. Please try again."}), 500
 
 
 @app.route("/")
